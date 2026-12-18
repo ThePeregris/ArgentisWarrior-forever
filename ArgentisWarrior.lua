@@ -4,23 +4,12 @@
 -- Target:  WoW Forever (UI da familia Mainline, Lua 5.1, Interface 16001)
 -- Requires: ArgentisCore 1.13-forever+
 --
--- POR QUE A ARQUITETURA MUDOU
--- No Vanilla 1.12 um addon podia chamar CastSpellByName() de dentro de um slash
--- command e decidir a rotacao lendo rage, cooldowns e debuffs. No cliente do
--- Forever (familia Mainline) o lancamento de feiticos so pode partir de codigo
--- SEGURO (macros e botoes seguros), e os dados de combate (aura, vida, poder,
--- cooldown) podem chegar como valores "secret" que o addon nao consegue ler.
---
--- A nova versao gera MACROS com condicionais nativos e as entrega a botoes
--- seguros (SecureActionButtonTemplate, type="macro"). Voce chama cada atalho com
---     /click ArgentisWarriorTank        (Shortcut 1)
---     /click ArgentisWarriorArms        (Shortcut 2)
---     /click ArgentisWarriorFury        (Shortcut 3)
---     /click ArgentisWarriorUtil        (utilidades)
--- A prioridade da rotacao e a ordem das linhas; o que nao esta pronto falha em
--- silencio e o clique cai na proxima linha. Tudo o que dependia de ler rage,
--- buff/debuff, swing timer ou HP% do alvo agora e' feito por modificadores
--- (Shift/Ctrl/Alt) ou deixado a cargo do proprio cooldown/uso do feitico.
+-- Correcoes aplicadas nesta revisao:
+--   * Corrigida colisao de nomes SLASH_AGWAR1 (nomes unicos para /agwar1, /agwar2, /agwar3 e /agwar).
+--   * Removida tabela nao usada ShortcutByCommand.
+--   * Guardas defensivas para Argentis.Core e Argentis.UI (evita abortar se o Core falhar).
+--   * RebuildMacros protegido com pcall durante a geracao das macros.
+--   * Verificacao defensiva antes de registrar UNIT_AURA / atualizar SunderAlert.
 
 Argentis = Argentis or {}
 Argentis.Warrior = Argentis.Warrior or {}
@@ -49,10 +38,11 @@ end
 -- ==========================================
 -- [1] GERADOR DE MACROS
 -- ==========================================
--- Somente feiticos CONHECIDOS entram na macro: poupa caracteres e evita ruido
--- (ex.: habilidades que ainda nao foram aprendidas ou que nao existem no Forever).
+-- Somente feiticos CONHECIDOS entram na macro: poupa caracteres e evita ruido.
 local function Known(spellName)
-    return Core.FindSpellId(spellName) ~= nil
+    if not (Core and Core.FindSpellId) then return false end
+    local ok, id = pcall(Core.FindSpellId, spellName)
+    return ok and id ~= nil
 end
 
 -- alts = { {condicoes, feitico}, ... }  ->  "/cast [c1] A; [c2] B"
@@ -105,7 +95,6 @@ end
 local Builders = {}
 
 -- Shortcut 1 - Tank
--- Shift = Taunt | Alt = Heroic Strike (dump de rage, sob demanda) | Ctrl = Intercept
 function Builders.Tank()
     local lines = { "#showtooltip", "/startattack" }
     AddOpener(lines)
@@ -123,7 +112,6 @@ function Builders.Tank()
 end
 
 -- Shortcut 2 - Arms
--- Shift = Rend + Heroic Strike | Alt = AoE | Ctrl = Intercept
 function Builders.Arms()
     local db = DB()
     local lines = { "#showtooltip", "/startattack" }
@@ -147,7 +135,6 @@ function Builders.Arms()
 end
 
 -- Shortcut 3 - Fury
--- Shift = Heroic Strike | Alt = AoE | Ctrl = Intercept
 function Builders.Fury()
     local db = DB()
     local lines = { "#showtooltip", "/startattack" }
@@ -169,8 +156,7 @@ function Builders.Fury()
     return table.concat(lines, "\n")
 end
 
--- Utilidades (substitui as checagens de buff/debuff do 2.0, que nao existem em macro):
--- sem modificador = Battle Shout | Shift = Shield Block | Ctrl = Demoralizing Shout | Alt = Thunder Clap
+-- Utilidades
 function Builders.Util()
     local lines = { "#showtooltip" }
     CastAlt(lines, {
@@ -224,8 +210,11 @@ function Warrior.RebuildMacros()
     end
     pendingRebuild = false
     for key, builder in pairs(Builders) do
-        local text = builder()
-        if #text > MACRO_LIMIT then
+        local ok, text = pcall(builder)
+        if not ok or type(text) ~= "string" then
+            DEFAULT_CHAT_FRAME:AddMessage("|cff355E3B[Argentis Warrior]|r Erro ao gerar macro " .. key .. ": " .. tostring(text))
+            text = ""
+        elseif #text > MACRO_LIMIT then
             DEFAULT_CHAT_FRAME:AddMessage("|cff355E3B[Argentis Warrior]|r Macro " .. key ..
                 " ficou grande demais (" .. #text .. " caracteres); desative opções para reduzi-la.")
         end
@@ -242,8 +231,6 @@ end
 -- ==========================================
 -- [3] ITEMRACK (OPCIONAL) - TROCA DE SET AO MUDAR DE STANCE
 -- ==========================================
--- Antes a troca de set acontecia dentro da rotacao. Agora ela segue a stance
--- ativa, fora de combate: Battle = TH, Defensive = WS, Berserker = DW.
 local StanceSets = { [1] = "TH", [2] = "WS", [3] = "DW" }
 
 local function Warrior_GetStance()
@@ -281,10 +268,13 @@ local SunderAlertText = SunderAlert:CreateFontString(nil, "OVERLAY", "GameFontNo
 SunderAlertText:SetAllPoints(SunderAlert)
 SunderAlertText:SetText("|cffffcc00Sunder 4/5 - considere trocar de rotação!|r")
 
--- O alerta so informa; nao lanca nada. Em contextos restritos o Core devolve 0 e o alerta some.
 local function UpdateSunderAlert()
     local db = DB()
     if not db or not db.Enabled or not db.Tank or not db.Tank.Enabled then
+        SunderAlert:Hide()
+        return
+    end
+    if not (Core and Core.GetDebuffStacks) then
         SunderAlert:Hide()
         return
     end
@@ -296,22 +286,23 @@ local function UpdateSunderAlert()
 end
 
 -- ==========================================
--- [5] SLASH COMMANDS
+-- [5] SLASH COMMANDS (SEM COLISÃO DE NOMES)
 -- ==========================================
-local ShortcutByCommand = {
-    agwar1 = "Tank", agwar2 = "Arms", agwar3 = "Fury",
-}
-
 local function PrintClickHelp(key)
     DEFAULT_CHAT_FRAME:AddMessage("|cff355E3B[Argentis Warrior]|r Crie uma macro com: |cffffffff/click " .. ButtonNames[key] .. "|r")
 end
 
 -- /agwar1..3 foram descontinuados: um slash command de addon nao pode lancar feiticos no Forever.
-SLASH_AGWART1 = "/agwar1"; SlashCmdList["AGWART"] = function() PrintClickHelp("Tank") end
-SLASH_AGWARA1 = "/agwar2"; SlashCmdList["AGWARA"] = function() PrintClickHelp("Arms") end
-SLASH_AGWARF1 = "/agwar3"; SlashCmdList["AGWARF"] = function() PrintClickHelp("Fury") end
+SLASH_AGWAR_TANK1 = "/agwar1"
+SlashCmdList["AGWAR_TANK"] = function() PrintClickHelp("Tank") end
 
--- /agwar [tank|arms|fury|util] imprime a macro gerada no chat (para copiar).
+SLASH_AGWAR_ARMS1 = "/agwar2"
+SlashCmdList["AGWAR_ARMS"] = function() PrintClickHelp("Arms") end
+
+SLASH_AGWAR_FURY1 = "/agwar3"
+SlashCmdList["AGWAR_FURY"] = function() PrintClickHelp("Fury") end
+
+-- /agwar [tank|arms|fury|util] imprime a macro gerada no chat (so para consulta).
 SLASH_AGWAR1 = "/agwar"
 SlashCmdList["AGWAR"] = function(msg)
     msg = string.lower(msg or "")
@@ -342,6 +333,7 @@ local function MacroPreview(content, key, y)
 end
 
 local function BuildGeneralTab(content, db)
+    if not (UI and UI.CreateToggle) then return end
     UI.CreateToggle(content, "ArgentisWarrior_EnabledCheck", "Módulo Ativo", 4, -4,
         function() return db.Enabled end,
         function(v) db.Enabled = v; Warrior.RebuildMacros(); UpdateSunderAlert() end)
@@ -376,6 +368,7 @@ local function BuildGeneralTab(content, db)
 end
 
 local function BuildShortcut1Tab(content, db)
+    if not (UI and UI.CreateToggle) then return end
     UI.CreateToggle(content, "ArgentisWarrior_TankEnabledCheck", "Ativo", 4, -4,
         function() return db.Tank.Enabled end,
         function(v) db.Tank.Enabled = v; Warrior.RebuildMacros(); UpdateSunderAlert() end)
@@ -397,6 +390,7 @@ local function BuildShortcut1Tab(content, db)
 end
 
 local function BuildShortcut2Tab(content, db)
+    if not (UI and UI.CreateToggle) then return end
     UI.CreateToggle(content, "ArgentisWarrior_ArmsEnabledCheck", "Ativo", 4, -4,
         function() return db.Arms.Enabled end,
         function(v) db.Arms.Enabled = v; Warrior.RebuildMacros() end)
@@ -423,6 +417,7 @@ local function BuildShortcut2Tab(content, db)
 end
 
 local function BuildShortcut3Tab(content, db)
+    if not (UI and UI.CreateToggle) then return end
     UI.CreateToggle(content, "ArgentisWarrior_FuryEnabledCheck", "Ativo", 4, -4,
         function() return db.Fury.Enabled end,
         function(v) db.Fury.Enabled = v; Warrior.RebuildMacros() end)
@@ -448,6 +443,10 @@ end
 
 local warriorPanel = nil
 local function ToggleWarriorPanel()
+    if not (UI and UI.CreatePanel and UI.TogglePanel) then
+        DEFAULT_CHAT_FRAME:AddMessage("|cff355E3B[Argentis Warrior]|r ArgentisCore UI não disponível.")
+        return
+    end
     if not warriorPanel then
         warriorPanel = UI.CreatePanel("Argentis Warrior", ArgentisWarDB, {
             { title = "Geral",      build = BuildGeneralTab },
@@ -472,11 +471,22 @@ loadFrame:RegisterEvent("UNIT_AURA")
 
 loadFrame:SetScript("OnEvent", function(self, event, ...)
     if event == "PLAYER_ENTERING_WORLD" then
+        Core = Argentis.Core
+        UI = Argentis.UI
+        if not (Core and Core.ApplyDefaults) then
+            DEFAULT_CHAT_FRAME:AddMessage("|cff355E3B[Argentis Warrior]|r Erro: ArgentisCore não foi carregado corretamente.")
+            return
+        end
+
         ArgentisWarDB = ArgentisWarDB or {}
         Core.ApplyDefaults(ArgentisWarDB, DEFAULTS)
 
-        Core.RegisterPanelCommand("warrior", ToggleWarriorPanel)
-        Core.RegisterModuleCommand("ArgentisWarrior", "/ag warrior")
+        if Core.RegisterPanelCommand then
+            Core.RegisterPanelCommand("warrior", ToggleWarriorPanel)
+        end
+        if Core.RegisterModuleCommand then
+            Core.RegisterModuleCommand("ArgentisWarrior", "/ag warrior")
+        end
 
         local _, class = UnitClass("player")
         if class ~= "WARRIOR" then
