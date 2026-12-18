@@ -34,7 +34,10 @@ Create one macro per shortcut and put it on your action bar (or bind it to the m
 | 3 – Fury | `/click ArgentisWarriorFury` |
 | Utility | `/click ArgentisWarriorUtil` |
 
-`/agwar tank|arms|fury|util` prints the generated macro text in chat. `/ag warrior` opens the panel.
+`/agwar tank|arms|fury|util` prints the generated macro text in chat for reference. `/ag warrior` opens the panel.
+
+> The generated macros are longer than 255 characters, the limit of Blizzard's macro editor, so they only
+> work through the secure buttons (`/click ...`); do not paste the printed text into a regular macro.
 
 ### Modifiers
 
