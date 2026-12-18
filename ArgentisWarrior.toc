@@ -1,0 +1,11 @@
+## Interface: 16001
+## Title: Argentis |cff32CD32Warrior|r
+## Notes: Tank/Arms/Fury shortcut macros for WoW Forever (secure-button port)
+## Author: ThePeregris (port para WoW Forever)
+## Version: 2.1-forever
+## SavedVariables: ArgentisWarDB
+## Dependencies: ArgentisCore
+## OptionalDeps: ItemRack
+## DefaultState: enabled
+
+ArgentisWarrior.lua
